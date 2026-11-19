@@ -6,16 +6,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { userLogStatus } from './user-logs.js';
 import { publicBaseUrl } from './public-url.js';
+import {
+  FULL_SCOPE, SCOPES, WORKER_GRANT_HEADER, consentScope, normalizeScope, refreshScope
+} from './permissions.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const INTERNAL_PORT = 3001;
 const BASE = publicBaseUrl();
 const RESOURCE = `${BASE}/mcp`;
-const SCOPE = 'hesabfa:read';
 const ACCESS_TTL = 60 * 60 * 12;
 const REFRESH_TTL = 60 * 60 * 24 * 90;
 const CODE_TTL = 5 * 60;
 const bootNonce = crypto.randomBytes(24).toString('base64url');
+const workerWriteGrant = crypto.randomBytes(32).toString('base64url');
 const usedCodes = new Set();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -61,12 +64,6 @@ function validRedirect(uri) {
        /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(u.pathname));
   } catch { return false; }
 }
-function normalizeScope(value) {
-  const scopes = String(value || SCOPE).split(/\s+/).filter(Boolean);
-  if (!scopes.length) scopes.push(SCOPE);
-  if (scopes.some((s) => s !== SCOPE)) throw new Error('Unsupported OAuth scope.');
-  return [...new Set(scopes)].join(' ');
-}
 function makeClient(body) {
   const uris = Array.isArray(body?.redirect_uris) ? body.redirect_uris.filter(validRedirect) : [];
   if (!uris.length) throw new Error('No supported ChatGPT redirect URI was provided.');
@@ -88,9 +85,10 @@ function refreshToken(clientId, scope) {
 }
 function checkAccess(token) {
   const p = verify(token);
-  if (p.typ !== 'access' || p.iss !== BASE || p.aud !== RESOURCE ||
-      !String(p.scope || '').split(/\s+/).includes(SCOPE)) throw new Error('Invalid access token.');
-  return p;
+  if (p.typ !== 'access' || p.iss !== BASE || p.aud !== RESOURCE || !p.scope) {
+    throw new Error('Invalid access token.');
+  }
+  return normalizeScope(p.scope);
 }
 function authReady() {
   return Boolean(process.env.OAUTH_SIGNING_SECRET && process.env.CHATGPT_LINK_PASSWORD);
@@ -113,10 +111,11 @@ function validateAuthRequest(p) {
   if (!client.redirect_uris.includes(p.redirect_uri) || !validRedirect(p.redirect_uri)) throw new Error('Redirect URI mismatch.');
   if (p.code_challenge_method !== 'S256' || !p.code_challenge) throw new Error('PKCE S256 is required.');
   if (p.resource !== RESOURCE) throw new Error('Invalid OAuth resource.');
-  return normalizeScope(p.scope);
+  // When the client omits scopes, the owner chooses on the consent form.
+  return normalizeScope(p.scope ?? FULL_SCOPE);
 }
 function sendChallenge(res) {
-  res.set('WWW-Authenticate', `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource", scope="${SCOPE}"`);
+  res.set('WWW-Authenticate', `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource"`);
   return res.status(401).json({ error: 'authentication_required' });
 }
 
@@ -125,6 +124,7 @@ const child = spawn(process.execPath, [path.join(__dirname, 'index.js')], {
     ...process.env,
     PORT: String(INTERNAL_PORT),
     MCP_ENABLED: 'true',
+    PALIZ_WORKER_WRITE_GRANT: workerWriteGrant,
     NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require=${localOnlyPreload}`.trim()
   },
   stdio: ['ignore', 'inherit', 'inherit']
@@ -137,7 +137,7 @@ child.on('exit', (code, signal) => {
 const app = express();
 app.disable('x-powered-by');
 
-app.get('/', (_req, res) => res.type('text').send('Hesabfa Read-Only MCP Connector'));
+app.get('/', (_req, res) => res.type('text').send('Hesabfa Paliz MCP Connector'));
 app.get('/health', (_req, res) => res.json({
   ok: true,
   mcpEnabled: boolEnv('MCP_ENABLED', false),
@@ -152,7 +152,7 @@ app.get('/health', (_req, res) => res.json({
 app.get('/.well-known/oauth-protected-resource', (_req, res) => res.json({
   resource: RESOURCE,
   authorization_servers: [BASE],
-  scopes_supported: [SCOPE],
+  scopes_supported: SCOPES,
   resource_documentation: BASE
 }));
 app.get('/.well-known/oauth-authorization-server', (_req, res) => res.json({
@@ -165,7 +165,7 @@ app.get('/.well-known/oauth-authorization-server', (_req, res) => res.json({
   grant_types_supported: ['authorization_code', 'refresh_token'],
   token_endpoint_auth_methods_supported: ['none'],
   code_challenge_methods_supported: ['S256'],
-  scopes_supported: [SCOPE]
+  scopes_supported: SCOPES
 }));
 
 app.post('/oauth/register', express.json({limit:'64kb'}), (req, res) => {
@@ -184,29 +184,32 @@ app.post('/oauth/register', express.json({limit:'64kb'}), (req, res) => {
 
 app.get('/oauth/authorize', (req, res) => {
   const p = params(req.query);
-  try { validateAuthRequest(p); }
+  let requested;
+  try { requested = validateAuthRequest(p); }
   catch (e) { return res.status(400).send(`OAuth request rejected: ${esc(e.message)}`); }
   const hidden = Object.entries(p).filter(([,v]) => v != null)
     .map(([k,v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('\n');
-  res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Connect Hesabfa to ChatGPT</title><style>
+  const writeButton = requested === FULL_SCOPE
+    ? '<button type="submit" name="grant" value="write">اجازه خواندن، ثبت، ویرایش و حذف</button>'
+    : '';
+  res.set('Cache-Control', 'no-store').type('html').send(`<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>اتصال حسابفای پالیز به ChatGPT</title><style>
 body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#f6f7f9;margin:0;padding:32px;color:#111}
 .card{max-width:460px;margin:8vh auto;background:#fff;padding:28px;border-radius:16px;box-shadow:0 8px 30px #00000014}
 h1{font-size:22px;margin:0 0 10px}p{line-height:1.5;color:#444}.scope{background:#f2f3f5;border-radius:9px;padding:10px 12px;font-size:14px}
 input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #bbb;border-radius:9px;font-size:16px;margin:10px 0 16px}
-button{width:100%;padding:12px;border:0;border-radius:9px;background:#111;color:#fff;font-size:16px;cursor:pointer}
-</style></head><body><div class="card"><h1>Connect Hesabfa to ChatGPT</h1>
-<p>This private connector gives ChatGPT read-only access to your Hesabfa accounting data.</p>
-<div class="scope">Permission: <strong>Read Hesabfa data</strong></div>
+button{width:100%;padding:12px;border:0;border-radius:9px;background:#111;color:#fff;font-size:16px;cursor:pointer;margin-top:8px}
+</style></head><body><div class="card"><h1>اتصال حسابفای پالیز به ChatGPT</h1>
+<p>${writeButton ? 'با دسترسی کامل، ChatGPT می‌تواند در حساب پالیز فاکتور، دریافت و پرداخت، کالا، طرف حساب و رسید انبار را بخواند و به کمک عملیات موجود تغییر دهد یا حذف کند.' : 'این درخواست دسترسی خواندن اطلاعات حساب پالیز را به ChatGPT می‌دهد.'}</p>
 <form method="post" action="/oauth/authorize">${hidden}
-<label>Connection password</label><input name="password" type="password" autocomplete="current-password" required autofocus>
-<button type="submit">Authorize ChatGPT</button></form></div></body></html>`);
+<label for="link-password">رمز اتصال پالیز</label><input id="link-password" name="password" type="password" autocomplete="current-password" required autofocus>
+<button type="submit" name="grant" value="read">اجازه خواندن</button>${writeButton}</form></div></body></html>`);
 });
 
 app.post('/oauth/authorize', express.urlencoded({extended:false,limit:'64kb'}), (req, res) => {
   const p = params(req.body);
   try {
-    const scope = validateAuthRequest(p);
+    const scope = consentScope(validateAuthRequest(p), req.body.grant);
     if (!safeEq(req.body?.password, process.env.CHATGPT_LINK_PASSWORD)) throw new Error('Incorrect connection password.');
     const now = Math.floor(Date.now()/1000), jti = crypto.randomUUID();
     const code = sign({
@@ -256,7 +259,7 @@ app.post('/oauth/token',
         const p = verify(req.body?.refresh_token);
         if (p.typ !== 'refresh' || p.iss !== BASE || p.aud !== RESOURCE || p.client_id !== clientId) throw new Error('Invalid refresh token.');
         if (req.body?.resource && req.body.resource !== RESOURCE) throw new Error('Resource mismatch.');
-        const scope = normalizeScope(p.scope);
+        const scope = refreshScope(p.scope, req.body.scope);
         return res.json({token_type:'Bearer',access_token:accessToken(clientId,scope),expires_in:ACCESS_TTL,
           refresh_token:refreshToken(clientId,scope),scope});
       }
@@ -270,10 +273,13 @@ app.all('/mcp', (req, res) => {
   if (!boolEnv('MCP_ENABLED', false)) return res.status(503).json({error:'MCP endpoint is disabled.'});
   const h = String(req.headers.authorization || '');
   if (!h.startsWith('Bearer ')) return sendChallenge(res);
-  try { checkAccess(h.slice(7)); } catch { return sendChallenge(res); }
+  let grant;
+  try { grant = checkAccess(h.slice(7)); } catch { return sendChallenge(res); }
 
   const headers = {...req.headers};
   delete headers.host; delete headers.authorization; delete headers['content-length'];
+  delete headers[WORKER_GRANT_HEADER];
+  if (grant === FULL_SCOPE) headers[WORKER_GRANT_HEADER] = workerWriteGrant;
   const upstream = http.request({
     hostname:'127.0.0.1', port:INTERNAL_PORT, path:'/mcp', method:req.method, headers
   }, (up) => {

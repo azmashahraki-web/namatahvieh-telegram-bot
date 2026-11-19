@@ -4,6 +4,10 @@ import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { randomUUID } from 'node:crypto';
 import { getUserLogs, userLogStatus } from './user-logs.js';
+import { publicBaseUrl } from './public-url.js';
+import {
+  FULL_SCOPE, READ_SCOPE, SCOPES, WORKER_GRANT_HEADER, WriteConsentRequired
+} from './permissions.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const HESABFA_API_BASE = process.env.HESABFA_API_BASE || 'https://api.hesabfa.com/v1';
@@ -42,11 +46,11 @@ async function hesabfaRequest(method, data = {}) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          ...data,
           apiKey: process.env.HESABFA_API_KEY,
           loginToken: process.env.HESABFA_LOGIN_TOKEN,
           userId: '',
-          password: '',
-          ...data
+          password: ''
         }),
         signal: controller.signal
       });
@@ -222,53 +226,57 @@ function toolResult(data) {
 
 function toolError(error) {
   const message = error instanceof Error ? error.message : String(error);
-  return { content: [{ type: 'text', text: message }], isError: true };
-}
-
-const readAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false
-};
-
-const writeAnnotations = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: false,
-  openWorldHint: false
-};
-
-const destructiveAnnotations = {
-  readOnlyHint: false,
-  destructiveHint: true,
-  idempotentHint: false,
-  openWorldHint: false
-};
-
-async function hesabfaWrite(method, data, requestUniqueId) {
-  const id = requestUniqueId || randomUUID();
-  try {
-    const result = await hesabfaRequest(method, { requestUniqueId: id, ...data });
-    return { requestUniqueId: id, result };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const wrapped = new Error(`${message} [requestUniqueId=${id}]`);
-    throw wrapped;
+  const result = { content: [{ type: 'text', text: message }], isError: true };
+  if (error instanceof WriteConsentRequired) {
+    const metadata = publicBaseUrl() + '/.well-known/oauth-protected-resource';
+    const challenge = `Bearer resource_metadata="${metadata}", scope="${FULL_SCOPE}", error="insufficient_scope", error_description="Authorize writing to Hesabfa Paliz"`;
+    result._meta = { 'mcp/www_authenticate': [challenge] };
   }
+  return result;
 }
 
-function buildServer() {
+const readToolPolicy = {
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  _meta: { securitySchemes: [{ type: 'oauth2', scopes: [READ_SCOPE] }] }
+};
+
+const writeToolPolicy = {
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  _meta: { securitySchemes: [{ type: 'oauth2', scopes: SCOPES }] }
+};
+
+const destructiveToolPolicy = {
+  ...writeToolPolicy,
+  annotations: { ...writeToolPolicy.annotations, destructiveHint: true }
+};
+
+function buildServer({ requestInfo }) {
+  // The proxy sends its process-private grant only for a verified write token.
+  // The loopback worker gets a fresh MCP factory for each HTTP request.
+  const workerGrant = process.env.PALIZ_WORKER_WRITE_GRANT;
+  const canWrite = Boolean(workerGrant) && requestInfo?.headers.get(WORKER_GRANT_HEADER) === workerGrant;
   const server = new McpServer({
     name: 'hesabfa-readonly',
-    version: '1.1.0'
+    version: '1.2.0'
   });
+
+  async function hesabfaWrite(method, data, requestUniqueId) {
+    if (!canWrite) throw new WriteConsentRequired();
+    const id = requestUniqueId || randomUUID();
+    try {
+      const result = await hesabfaRequest(method, { ...data, requestUniqueId: id });
+      return { requestUniqueId: id, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`${message} [requestUniqueId=${id}]`);
+    }
+  }
 
   const noArgs = (name, title, description, method) => {
     server.registerTool(name, {
       title,
       description,
-      annotations: readAnnotations
+      ...readToolPolicy
     }, async () => {
       try { return toolResult(await hesabfaRequest(method)); }
       catch (error) { return toolError(error); }
@@ -283,10 +291,19 @@ function buildServer() {
   noArgs('hesabfa_salesmen', 'Hesabfa salespeople', 'List salespeople defined in Hesabfa.', 'setting/getSalesmen');
   noArgs('hesabfa_currency', 'Hesabfa currency', 'Read currency settings from Hesabfa.', 'setting/getCurrency');
 
+  server.registerTool('hesabfa_verify_write_access', {
+    title: 'Verify Hesabfa Paliz write access',
+    description: 'Verify that this connection has the owner-approved write grant. Requests authorization if needed. This check never creates or changes a Hesabfa record and does not test individual business permissions.',
+    annotations: readToolPolicy.annotations,
+    _meta: writeToolPolicy._meta
+  }, async () => canWrite
+    ? toolResult({ writeGrant: true, scopes: SCOPES, businessRecordsChanged: false })
+    : toolError(new WriteConsentRequired()));
+
   server.registerTool('hesabfa_user_logs_status', {
     title: 'Hesabfa user log connection status',
     description: 'Check whether the separate Hesabfa website session for user activity logs is configured. This does not validate the live session. Never ask for credentials in chat.',
-    annotations: readAnnotations
+    ...readToolPolicy
   }, async () => toolResult(userLogStatus()));
 
   server.registerTool('hesabfa_user_logs', {
@@ -299,7 +316,7 @@ function buildServer() {
       skip: z.number().int().min(0).max(1000000).optional().default(0),
       take: z.number().int().min(1).max(100).optional().default(50)
     }).strict(),
-    annotations: readAnnotations
+    ...readToolPolicy
   }, async (args) => {
     try {
       const result = await enqueueApiCall(() => getUserLogs(args));
@@ -314,7 +331,7 @@ function buildServer() {
     title: 'Get Hesabfa item',
     description: 'Read one item or service by its Hesabfa code.',
     inputSchema: z.object({ code: z.union([z.string(), z.number()]) }),
-    annotations: readAnnotations
+    ...readToolPolicy
   }, async ({ code }) => {
     try { return toolResult(await hesabfaRequest('item/get', { code })); }
     catch (error) { return toolError(error); }
@@ -324,7 +341,7 @@ function buildServer() {
     title: 'Get Hesabfa item by barcode',
     description: 'Read an item or service by barcode.',
     inputSchema: z.object({ barcode: z.string().min(1) }),
-    annotations: readAnnotations
+    ...readToolPolicy
   }, async ({ barcode }) => {
     try { return toolResult(await hesabfaRequest('item/getByBarcode', { barcode })); }
     catch (error) { return toolError(error); }
@@ -337,7 +354,7 @@ function buildServer() {
       warehouseCode: z.union([z.string(), z.number()]),
       codes: z.array(z.union([z.string(), z.number()])).min(1).max(100)
     }),
-    annotations: readAnnotations
+    ...readToolPolicy
   }, async ({ warehouseCode, codes }) => {
     try { return toolResult(await hesabfaRequest('item/GetQuantity', { warehouseCode, codes })); }
     catch (error) { return toolError(error); }
@@ -350,7 +367,7 @@ function buildServer() {
       number: z.union([z.string(), z.number()]),
       type: z.number().int().optional().default(0)
     }),
-    annotations: readAnnotations
+    ...readToolPolicy
   }, async ({ number, type }) => {
     try { return toolResult(await hesabfaRequest('invoice/get', { number, type })); }
     catch (error) { return toolError(error); }
@@ -360,7 +377,7 @@ function buildServer() {
     title: 'Get Hesabfa contact',
     description: 'Read one customer, supplier, or contact by Hesabfa code.',
     inputSchema: z.object({ code: z.union([z.string(), z.number()]) }),
-    annotations: readAnnotations
+    ...readToolPolicy
   }, async ({ code }) => {
     try { return toolResult(await hesabfaRequest('contact/get', { code })); }
     catch (error) { return toolError(error); }
@@ -370,7 +387,7 @@ function buildServer() {
     title: 'List Hesabfa items',
     description: 'Read a page/list of items and services. Pass Hesabfa queryInfo fields when filtering or paging; an empty object requests the API default page.',
     inputSchema: z.object({ queryInfo: z.record(z.string(), z.unknown()).optional().default({}) }),
-    annotations: readAnnotations
+    ...readToolPolicy
   }, async ({ queryInfo }) => {
     try { return toolResult(await hesabfaRequest('item/getitems', { queryInfo })); }
     catch (error) { return toolError(error); }
@@ -383,7 +400,7 @@ function buildServer() {
       type: z.number().int().optional().default(0),
       queryInfo: z.record(z.string(), z.unknown()).optional().default({})
     }),
-    annotations: readAnnotations
+    ...readToolPolicy
   }, async ({ type, queryInfo }) => {
     try { return toolResult(await hesabfaRequest('invoice/getinvoices', { type, queryInfo })); }
     catch (error) { return toolError(error); }
@@ -393,7 +410,7 @@ function buildServer() {
     title: 'List Hesabfa contacts',
     description: 'Read a page/list of customers, suppliers, and other contacts. Pass Hesabfa queryInfo fields when filtering or paging.',
     inputSchema: z.object({ queryInfo: z.record(z.string(), z.unknown()).optional().default({}) }),
-    annotations: readAnnotations
+    ...readToolPolicy
   }, async ({ queryInfo }) => {
     try { return toolResult(await hesabfaRequest('contact/getcontacts', { queryInfo })); }
     catch (error) { return toolError(error); }
@@ -412,7 +429,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirm: z.literal(true)
     }).strict(),
-    annotations: writeAnnotations
+    ...writeToolPolicy
   }, async ({ invoice, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('invoice/save', { invoice }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -426,7 +443,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirm: z.literal(true)
     }).strict(),
-    annotations: writeAnnotations
+    ...writeToolPolicy
   }, async ({ payment, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('invoice/savePayment', payment, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -441,7 +458,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirm: z.literal(true)
     }).strict(),
-    annotations: writeAnnotations
+    ...writeToolPolicy
   }, async ({ receipt, deleteOldReceipts, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('invoice/SaveWarehouseReceipt', { deleteOldReceipts, receipt }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -456,7 +473,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirm: z.literal(true)
     }).strict(),
-    annotations: writeAnnotations
+    ...writeToolPolicy
   }, async ({ receipt, deleteOldReceipts, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('warehouse/save', { deleteOldReceipts, receipt }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -470,7 +487,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirm: z.literal(true)
     }).strict(),
-    annotations: writeAnnotations
+    ...writeToolPolicy
   }, async ({ contact, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('contact/save', { contact }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -484,7 +501,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirm: z.literal(true)
     }).strict(),
-    annotations: writeAnnotations
+    ...writeToolPolicy
   }, async ({ item, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('item/save', { item }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -498,7 +515,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirm: z.literal(true)
     }).strict(),
-    annotations: writeAnnotations
+    ...writeToolPolicy
   }, async ({ receipt, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('receipt/save', receipt, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -512,7 +529,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirm: z.literal(true)
     }).strict(),
-    annotations: writeAnnotations
+    ...writeToolPolicy
   }, async ({ receipt, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('receipt/save2', receipt, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -528,7 +545,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirm: z.literal(true)
     }).strict(),
-    annotations: writeAnnotations
+    ...writeToolPolicy
   }, async ({ number, type, paid, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('invoice/changePaidStatus', { number, type, paid }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -544,7 +561,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirm: z.literal(true)
     }).strict(),
-    annotations: writeAnnotations
+    ...writeToolPolicy
   }, async ({ number, type, sent, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('invoice/changeSentStatus', { number, type, sent }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -559,7 +576,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirmDelete: z.literal(true)
     }).strict(),
-    annotations: destructiveAnnotations
+    ...destructiveToolPolicy
   }, async ({ number, type, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('invoice/delete', { number, type }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -573,7 +590,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirmDelete: z.literal(true)
     }).strict(),
-    annotations: destructiveAnnotations
+    ...destructiveToolPolicy
   }, async ({ code, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('contact/delete', { code }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -587,7 +604,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirmDelete: z.literal(true)
     }).strict(),
-    annotations: destructiveAnnotations
+    ...destructiveToolPolicy
   }, async ({ code, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('item/delete', { code }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -602,7 +619,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirmDelete: z.literal(true)
     }).strict(),
-    annotations: destructiveAnnotations
+    ...destructiveToolPolicy
   }, async ({ number, type, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('receipt/delete', { number, type }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -616,7 +633,7 @@ function buildServer() {
       requestUniqueId: z.string().uuid().optional(),
       confirmDelete: z.literal(true)
     }).strict(),
-    annotations: destructiveAnnotations
+    ...destructiveToolPolicy
   }, async ({ number, requestUniqueId }) => {
     try { return toolResult(await hesabfaWrite('warehouse/delete', { number }, requestUniqueId)); }
     catch (error) { return toolError(error); }
@@ -646,11 +663,13 @@ app.all('/mcp', (req, res) => {
   return void nodeHandler(req, res, req.body);
 });
 
-void runGoldiranImport14050712().catch((e) => console.log('GOLDIRAN_IMPORT_14050712 ERROR ' + String(e?.message || e)));
-
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Hesabfa read-only bridge listening on port ${PORT}`);
-  console.log(`MCP enabled: ${MCP_ENABLED}`);
-  console.log(`Hesabfa credentials configured: ${credentialsConfigured()}`);
-  console.log(`Hesabfa user logs: ${userLogStatus().code}`);
-});
+if (process.argv[2] === 'import-goldiran-14050712') {
+  await runGoldiranImport14050712();
+} else {
+  app.listen(PORT, '127.0.0.1', () => {
+    console.log(`Hesabfa Paliz worker listening on port ${PORT}`);
+    console.log(`MCP enabled: ${MCP_ENABLED}`);
+    console.log(`Hesabfa credentials configured: ${credentialsConfigured()}`);
+    console.log(`Hesabfa user logs: ${userLogStatus().code}`);
+  });
+}

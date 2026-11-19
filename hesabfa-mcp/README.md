@@ -1,11 +1,13 @@
-# Hesabfa Read-Only MCP Bridge
+# Hesabfa Paliz MCP Bridge
 
-A private, read-only MCP bridge for Hesabfa accounting data.
+A private MCP bridge for the Paliz business in Hesabfa.
 
 ## Security status
 
 - No Hesabfa credentials are stored in this repository.
-- No write/delete/save/payment endpoints are exposed.
+- The existing `hesabfa:read` grant permits lookups and reports. Writing requires both `hesabfa:read` and `hesabfa:write` and a fresh choice on the account-linking page. Refreshing a read-only grant preserves its scope.
+- To enable writing, refresh the app's tools in ChatGPT and run `hesabfa_verify_write_access`. Choose the Persian consent button for reading, creating, editing and deleting. This verification checks the connection's grant without changing any business records.
+- Write actions include supported invoice, payment, contact, item and warehouse-receipt operations. Each requires the owner's write grant and the permissions of the connected Hesabfa account.
 - `MCP_ENABLED` defaults to `false` so `/mcp` stays disabled until proper user authentication is configured.
 - Do not enable the public MCP endpoint without OAuth-based access control.
 
@@ -28,6 +30,10 @@ Optional:
 ## Health endpoint
 
 `GET /health` returns only bridge status and whether credentials are configured; it never returns credential values.
+
+## Historical Goldiran purchase import
+
+Starting or redeploying the service never runs the dated import. The original import is available only as the explicit maintenance command `npm run import:goldiran-14050712`, with its existing `RUN_GOLDIRAN_IMPORT_14050712=1` opt-in. This command can change real purchase and warehouse records.
 
 ## Read-only tools
 
