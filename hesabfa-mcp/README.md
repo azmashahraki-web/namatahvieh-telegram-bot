@@ -118,3 +118,15 @@ send or schedule emails.
 ## Notes
 
 The bridge throttles Hesabfa calls to approximately one request per 1.1 seconds based on historical API guidance. The Hesabfa API contract should be verified against the live account before higher-level reporting tools are added.
+
+
+## 1.3.0 – expanded tools
+
+See [coverage](COVERAGE.md) for 92 upstream paths and the three local helpers.
+Use Gregorian dates and base-currency amounts. Follow pagination even when no checks match a voucher page.
+Check numbers and Sayyad identifiers should be strings. A receipt is not an authoritative bank clearing record.
+Use receipt/save2 for mixed legs. Do not simulate settlement by deleting a voucher.
+Chargeable inquiries and private links require write consent and confirm=true.
+Set PALIZ_HOOK_URL_N and PALIZ_HOOK_PASSWORD_N in Render for a pre-approved HTTPS destination (N=1,2,3).
+Webhook removal is independent and requires confirmDelete. No webhook secrets are tool inputs.
+For large reports reduce the date window or paginate. Truncation is not a complete report.

@@ -145,6 +145,7 @@ app.get('/health', (_req, res) => res.json({
   oauthSigningConfigured: Boolean(process.env.OAUTH_SIGNING_SECRET),
   linkPasswordConfigured: Boolean(process.env.CHATGPT_LINK_PASSWORD),
   userLogsConfigured: userLogStatus().configured,
+  connectorVersion: '1.3.0',
   internalMcpAlive: !child.killed,
   resource: RESOURCE
 }));
@@ -200,7 +201,7 @@ h1{font-size:22px;margin:0 0 10px}p{line-height:1.5;color:#444}.scope{background
 input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #bbb;border-radius:9px;font-size:16px;margin:10px 0 16px}
 button{width:100%;padding:12px;border:0;border-radius:9px;background:#111;color:#fff;font-size:16px;cursor:pointer;margin-top:8px}
 </style></head><body><div class="card"><h1>اتصال حسابفای پالیز به ChatGPT</h1>
-<p>${writeButton ? 'با دسترسی کامل، ChatGPT می‌تواند در حساب پالیز فاکتور، دریافت و پرداخت، کالا، طرف حساب و رسید انبار را بخواند و به کمک عملیات موجود تغییر دهد یا حذف کند.' : 'این درخواست دسترسی خواندن اطلاعات حساب پالیز را به ChatGPT می‌دهد.'}</p>
+<p>${writeButton ? 'با دسترسی کامل، ChatGPT می‌تواند در حساب پالیز فاکتور، دریافت و پرداخت، کالا، طرف حساب، رسید انبار، سند، انتقال، تخفیف و تنظیمات را بخواند و به کمک عملیات موجود تغییر دهد یا حذف کند. استعلام هزینه‌دار و تنظیم وب‌هوک هم نیاز به تأیید دارد.' : 'این درخواست دسترسی خواندن اطلاعات حساب پالیز را به ChatGPT می‌دهد.'}</p>
 <form method="post" action="/oauth/authorize">${hidden}
 <label for="link-password">رمز اتصال پالیز</label><input id="link-password" name="password" type="password" autocomplete="current-password" required autofocus>
 <button type="submit" name="grant" value="read">اجازه خواندن</button>${writeButton}</form></div></body></html>`);
@@ -304,3 +305,4 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`OAuth signing configured: ${Boolean(process.env.OAUTH_SIGNING_SECRET)}`);
   console.log(`ChatGPT link password configured: ${Boolean(process.env.CHATGPT_LINK_PASSWORD)}`);
 });
+
