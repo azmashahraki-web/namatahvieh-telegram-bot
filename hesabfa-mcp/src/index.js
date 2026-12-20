@@ -673,8 +673,6 @@ if (process.argv[2] === 'import-goldiran-14050712') {
 } else {
   app.listen(PORT, '127.0.0.1', () => {
     console.log(`Hesabfa Paliz worker listening on port ${PORT}`);
-    if (MCP_ENABLED && credentialsConfigured() && Date.now() < Date.parse('2026-12-20T09:28:28Z'))
-      setTimeout(() => import('./release-check.js').then(m => m.verifyRelease(PORT)).catch(() => console.log('PALIZ_CHECK failed')),2500);
     console.log(`MCP enabled: ${MCP_ENABLED}`);
     console.log(`Hesabfa credentials configured: ${credentialsConfigured()}`);
     console.log(`Hesabfa user logs: ${userLogStatus().code}`);
