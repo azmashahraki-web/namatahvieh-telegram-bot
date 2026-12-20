@@ -145,7 +145,7 @@ app.get('/health', (_req, res) => res.json({
   oauthSigningConfigured: Boolean(process.env.OAUTH_SIGNING_SECRET),
   linkPasswordConfigured: Boolean(process.env.CHATGPT_LINK_PASSWORD),
   userLogsConfigured: userLogStatus().configured,
-  connectorVersion: '1.3.1',
+  connectorVersion: '1.3.2',
   internalMcpAlive: !child.killed,
   resource: RESOURCE
 }));

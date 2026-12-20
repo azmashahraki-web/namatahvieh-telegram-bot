@@ -1,4 +1,4 @@
-# Hesabfa Paliz · 1.3.1
+# Hesabfa Paliz · 1.3.2
 
 پیشوند همهٔ ابزارها `hesabfa_` است. سه ابزار محلی user_logs، user_logs_status و verify_write_access جداگانه حفظ شدند. تطبیق مسیرها با درخواست شبیه‌سازی‌شده انجام شده و به معنی تأیید عملیات واقعی نیست.
 

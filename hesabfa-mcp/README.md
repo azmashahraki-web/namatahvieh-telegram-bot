@@ -120,7 +120,7 @@ send or schedule emails.
 The bridge throttles Hesabfa calls to approximately one request per 1.1 seconds based on historical API guidance. The Hesabfa API contract should be verified against the live account before higher-level reporting tools are added.
 
 
-## 1.3.1 – expanded tools
+## 1.3.2 – expanded tools
 
 See [coverage](COVERAGE.md) for 92 upstream paths and the three local helpers.
 Use Gregorian dates and base-currency amounts. Follow pagination even when no checks match a voucher page.

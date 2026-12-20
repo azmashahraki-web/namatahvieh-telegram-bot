@@ -15,12 +15,15 @@ export function pageResult(value,cursor){
   const wrap=(chunk,end,total,unit)=>({page:{offset,total,unit,nextCursor:end<total?hash+':'+end:null},data:chunk});
   if(!cursor?.endsWith(':text')&&Array.isArray(rows)&&offset<rows.length){
     const slice=n=>key===null?rows.slice(offset,offset+n):{...value,[key]:rows.slice(offset,offset+n)};
-    const overhead=JSON.stringify(slice(0),null,2).length;
-    const wide=rows.some(row=>JSON.stringify([row],null,2).length+overhead+JSON.stringify([row],null,2).split('\n').length*2>45500);
+    const overhead=JSON.stringify({data:slice(0)},null,2).length;
+    const wide=rows.some(row=>{
+      const text=JSON.stringify([row],null,2);
+      return text.length+overhead+text.split('\n').length*4>43000;
+    });
     let low=0,high=wide?0:Math.min(500,rows.length-offset);
     while(low<high){
       const mid=Math.ceil((low+high)/2);
-      if(JSON.stringify(slice(mid),null,2).length<=46000)low=mid;
+      if(JSON.stringify(wrap(slice(mid),offset+mid,rows.length,key??"rows"),null,2).length<=44000)low=mid;
       else high=mid-1;
     }
     if(low)return wrap(slice(low),offset+low,rows.length,key??'rows');

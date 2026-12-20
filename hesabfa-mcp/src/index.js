@@ -258,7 +258,7 @@ function buildServer({ requestInfo }) {
   const canWrite = Boolean(workerGrant) && requestInfo?.headers.get(WORKER_GRANT_HEADER) === workerGrant;
   const server = new McpServer({
     name: 'hesabfa-readonly',
-    version: '1.3.1'
+    version: '1.3.2'
   });
 
   async function hesabfaWrite(method, data, requestUniqueId) {

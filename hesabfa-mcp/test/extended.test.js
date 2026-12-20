@@ -84,3 +84,16 @@ test('large lists retain every row and reject changed snapshots',()=>{
   }while(cursor);
   assert.deepEqual(all,rows);
 });
+test('compact rows and very large single receipts stay inside the transport cap',()=>{
+  for(const value of [Array.from({length:400},()=>Object.fromEntries(Array.from({length:20},(_,i)=>['x'+i,0]))),{List:[{Items:'الف'.repeat(40000)}]}]){
+    let cursor,rows=[],text='';
+    do{
+      const p=pageResult(value,cursor);
+      assert.ok(JSON.stringify(p,null,2).length<50000);
+      if(typeof p.data==='string')text+=p.data;
+      else rows.push(...p.data);
+      cursor=p.page.nextCursor;
+    }while(cursor);
+    assert.deepEqual(text?JSON.parse(text):rows,value);
+  }
+});
