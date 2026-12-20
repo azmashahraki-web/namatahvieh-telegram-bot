@@ -69,3 +69,18 @@ test('check filtering retains pagination and never invents status',async()=>{
   assert.equal(last.nextSkip,null);
   await assert.rejects(checks(async()=>({List:[{}]}),a));
 });
+
+import {pageResult} from '../src/page.js';
+test('large lists retain every row and reject changed snapshots',()=>{
+  const rows=Array.from({length:500},(_,i)=>({i,s:'x'.repeat(300)}));
+  const value={TotalCount:500,List:rows};
+  let cursor,all=[];
+  do{
+    const p=pageResult(value,cursor);
+    assert.ok(JSON.stringify(p,null,2).length<50000);
+    all.push(...p.data.List);
+    cursor=p.page.nextCursor;
+    if(cursor)assert.throws(()=>pageResult({List:[]},cursor));
+  }while(cursor);
+  assert.deepEqual(all,rows);
+});

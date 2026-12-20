@@ -11,7 +11,7 @@ export async function verifyRelease(port){
     return msg.result;
   };
   const tools=(await call('tools/list',{})).tools;
-  console.log('PALIZ_CHECK tools '+tools.length);
+  console.log('PALIZ_PAGE tools '+tools.length);
   async function check(short,args={}){
     const name='hesabfa_'+short;
     try{
@@ -19,45 +19,38 @@ export async function verifyRelease(port){
       const out=await call('tools/call',{name,arguments:args});
       const raw=out.content[0].text;
       if(out.isError){
-        console.log('PALIZ_CHECK '+short+' error '+(raw.match(/API error (\d+)/)?.[1]??'unknown'));
+        if(short==='currency_table' && /چند ارزی|چندارزی|چند ارز|ارزی نیست|multi.currency/i.test(raw))console.log('PALIZ_PAGE currency prerequisite');
+        console.log('PALIZ_PAGE '+short+' error '+(raw.match(/API error (\d+)/)?.[1]??'unknown'));
         return;
       }
-      if(raw.includes('[Output truncated by bridge')){console.log('PALIZ_CHECK '+short+' truncated');return;}
+      if(raw.includes('[Output truncated by bridge')){console.log('PALIZ_PAGE '+short+' truncated');return;}
       const value=JSON.parse(raw);
       if(value==null||value.Success===false)throw Error();
-      console.log('PALIZ_CHECK '+short+' ok');
+      console.log('PALIZ_PAGE '+short+' ok');
       return value;
-    }catch{console.log('PALIZ_CHECK '+short+' invalid');}
+    }catch{console.log('PALIZ_PAGE '+short+' invalid');}
   }
   const page={queryInfo:{take:1,skip:0}};
   const range={startDate:'2026-12-19T00:00:00',endDate:'2026-12-19T23:59:59'};
-  await check('business_info');
-  for(const type of [1,2]){
-    const p=await check('list_receipts',{type,...page});
-    await check('list_checks',{type,take:2});
-    const first=p?.List?.[0];
-    if(first?.Number)await check('receipt',{type,number:first.Number});
-    if(first?.Id)await check('receipts_by_id',{type,idList:[first.Id]});
+
+  for(const [key,args] of [['report_inventory',range],['report_trial_balance',range],['list_warehouse_receipts',{...page,type:1}]]){
+    const v=await check(key,args);
+    if(v?.page?.nextCursor)await check(key,{...args,resultCursor:v.page.nextCursor});
+    const first=(v?.data??v)?.List?.[0];
+    if(key==='list_warehouse_receipts'){
+      if(first?.Number)await check('warehouse_receipt',{number:first.Number});
+      if(first?.Id)await check('warehouse_receipts_by_id',{idList:[first.Id]});
+    }
   }
-  for(const key of ['document','bank_transfer','warehouse_receipt']){
-    const p=await check('list_'+key+'s',{...page,...(key==='warehouse_receipt'?{type:1}:{})});
-    if(p?.List?.[0]?.Number)await check(key,{number:p.List[0].Number});
-    if(key==='warehouse_receipt'&&p?.List?.[0]?.Id)await check('warehouse_receipts_by_id',{idList:[p.List[0].Id]});
-  }
-  for(const k of ['journal','trial_balance','balance_sheet','profit_and_loss','inventory','debtors_creditors']){
-    const report=await check('report_'+k,{...range,...(k==='journal'?{take:1}:{})});
-    if(k==='journal'&&report?.List?.[0]?.AccountPath)await check('report_trial_balance_items',{...range,accountPath:report.List[0].AccountPath});
-  }
-  for(const [list,key] of [['banks','bank'],['cashes','cash'],['petty_cashes','petty_cash']]){
-    const accounts=await check(list);
-    if(accounts?.[0]?.Code)await check('report_'+key,{...range,code:accounts[0].Code});
-  }
-  for(const k of ['item','contact','invoice']){
-    const row=(await check('list_'+k+'s',page))?.List?.[0];
-    if(row?.Id)await check(k+'s_by_id',{idList:[row.Id]});
-    if(k==='item'&&row?.Code)await check('all_warehouse_quantities',{codes:[row.Code]});
-  }
-  for(const k of ['accounts','fiscal_years','product_categories','service_categories','contact_categories','currency_table','default_price_list','change_hooks','list_discounts'])
-    await check(k,k==='list_discounts'?page:{});
-  console.log('PALIZ_CHECK done');
+  const b=await check('business_info');
+  if(b?.SupportMultiCurrency===false)console.log('PALIZ_PAGE single currency');
+  await check('currency_table');
+  await check('changes',{start:0});
+  const item=(await check('list_items',page))?.List?.[0];
+  if(item?.Barcode)await check('item_by_barcode',{barcode:String(item.Barcode)});
+  if(item?.Code)await check('discount',{productCode:item.Code});
+  const discounts=await check('list_discounts',page);
+  if(discounts?.List?.[0]?.Id)await check('discounts_by_id',{idList:[discounts.List[0].Id]});
+  await check('inquiry_credit');
+  console.log('PALIZ_PAGE done');
 }

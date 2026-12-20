@@ -1,3 +1,4 @@
+import {pageResult} from './page.js';
 import * as z from 'zod/v4';
 
 const str = z.string().trim().min(1);
@@ -116,19 +117,19 @@ export function registerExtended(server,{read,write,result,error,readPolicy,writ
   for(const {name,path,fields,mode,help} of operations){
     const mutating=!['read','checks'].includes(mode);
     const confirm=mode==='delete'?'confirmDelete':'confirm';
-    const schema=z.strictObject({...fields,...(mutating?{[confirm]:z.literal(true),requestUniqueId:z.uuid().optional()}:{})});
+    const schema=z.strictObject({...fields,...(mutating?{[confirm]:z.literal(true),requestUniqueId:z.uuid().optional()}:{resultCursor:z.string().regex(/^[a-f0-9]{64}:[0-9]{1,12}(:text)?$/).optional().describe('If page.nextCursor is present, repeat identical arguments with this token until null. Then advance upstream skip.') })});
     server.registerTool(name,{
       description:[name.slice(8).replaceAll('_',' '),path,help,mutating?'Only after explicit user approval. Reuse the same requestUniqueId on retries.':''].join(' '),
       inputSchema:schema,
       ...(mutating?(mode==='write'?writePolicy:destructivePolicy):readPolicy)
     },async args=>{
       try{
-        const {[confirm]:_,requestUniqueId,...data}=args;
+        const {[confirm]:_,requestUniqueId,resultCursor,...data}=args;
         if(fields===byId || path==='receipt/GetById'){
           if(!data.id&&!data.idList)throw Error('Supply id or idList.');
         }
         if(data.startDate && data.endDate && data.startDate.slice(0,10)>data.endDate.slice(0,10))throw Error('Invalid report range.');
-        if(mode==='checks')return result(await checks(read,data));
+        if(mode==='checks')return result(pageResult(await checks(read,data),resultCursor));
         if(name==='hesabfa_save_check_receipt'){
           for(const t of data.transactions){
             if(t.spendCheck && data.type!==2)throw Error('Spend only on a payment voucher.');
@@ -154,7 +155,7 @@ export function registerExtended(server,{read,write,result,error,readPolicy,writ
         if(path==='setting/GetChangeHook'){
           return result([value].flat().filter(Boolean).map(h=>({index:h.index??h.Index,configured:Boolean(h.url??h.Url??h.URL)})));
         }
-        return result(value);
+        return result(pageResult(value,resultCursor));
       }catch(e){
         if(path==='setting/SetChangeHook' && e.constructor.name!=='WriteConsentRequired' && !e.message.includes('in Render.'))
           return error(Error('Webhook update failed. Check configuration before retrying.'));
